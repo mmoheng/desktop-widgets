@@ -1,0 +1,68 @@
+# Starts the built app on a real Windows desktop and checks where the clock sits.
+param([Parameter(Mandatory)][string]$Exe, [string]$OutDir = "smoke")
+$ErrorActionPreference = "Stop"
+New-Item -ItemType Directory -Force $OutDir | Out-Null
+
+Add-Type @"
+using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
+public static class Win {
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetTopWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint c);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr h, int i);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  public static string ClassOf(IntPtr h) { var s = new StringBuilder(256); GetClassName(h, s, 256); return s.ToString(); }
+  public static List<IntPtr> Stack() { var l = new List<IntPtr>(); for (var h = GetTopWindow(IntPtr.Zero); h != IntPtr.Zero; h = GetWindow(h, 2)) if (IsWindowVisible(h)) l.Add(h); return l; }
+}
+"@
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+
+function Assert($condition, $message) {
+  if (-not $condition) { Save-Screen "failed"; throw "FAILED: $message" }
+  Write-Host "ok: $message"
+}
+function Save-Screen($name) {
+  try {
+    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $image = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    [System.Drawing.Graphics]::FromImage($image).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+    $image.Save((Join-Path (Resolve-Path $OutDir) "$name.png"))
+  } catch { Write-Host "Screenshot '$name' unavailable: $_" }
+}
+
+$app = Start-Process $Exe -PassThru
+$note = $null
+try {
+  $clock = [IntPtr]::Zero
+  for ($i = 0; $i -lt 40 -and $clock -eq [IntPtr]::Zero; $i++) {
+    Start-Sleep -Milliseconds 500
+    $clock = [Win]::FindWindow([NullString]::Value, "Desktop Widgets Clock")
+  }
+  Assert ($clock -ne [IntPtr]::Zero) "clock window opened"
+  Start-Sleep 3
+  Assert ([Win]::IsWindowVisible($clock)) "clock is visible"
+  Assert (([Win]::GetWindowLongPtr($clock, -20).ToInt64() -band 0x80) -ne 0) "clock is hidden from Alt+Tab"
+  Save-Screen "1-desktop"
+
+  $note = Start-Process notepad -PassThru
+  Start-Sleep 4
+  $note.Refresh()
+  $stack = [Win]::Stack()
+  Assert ($stack.IndexOf($note.MainWindowHandle) -ge 0) "Notepad opened"
+  Assert ($stack.IndexOf($note.MainWindowHandle) -lt $stack.IndexOf($clock)) "Notepad is above the clock"
+  Save-Screen "2-window-open"
+
+  (New-Object -ComObject Shell.Application).ToggleDesktop()
+  Start-Sleep 3
+  Save-Screen "3-show-desktop"
+  Write-Host "Focused window class: $([Win]::ClassOf([Win]::GetForegroundWindow()))"
+  $stack = [Win]::Stack()
+  $desktop = $stack.FindIndex({ param($h) [Win]::ClassOf($h) -in "Progman", "WorkerW" })
+  Assert ($desktop -ge 0) "desktop found"
+  Assert ($stack.IndexOf($clock) -ge 0 -and $stack.IndexOf($clock) -lt $desktop) "clock stays above the desktop after Show Desktop"
+} finally {
+  if ($note) { Stop-Process -Id $note.Id -Force -ErrorAction SilentlyContinue }
+  Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+}

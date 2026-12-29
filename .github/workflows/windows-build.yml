@@ -1,0 +1,57 @@
+name: Windows Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test Windows app
+    runs-on: windows-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install build tools
+        run: npm ci
+
+      - name: Run clock tests
+        run: npm test
+
+      - name: Run app tests
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - name: Build app and installer
+        run: npx tauri build --ci
+
+      - name: Check it on a real desktop
+        shell: powershell
+        run: ./scripts/smoke-test.ps1 -Exe (Resolve-Path src-tauri/target/release/desktop-widgets.exe)
+
+      - name: Upload app
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: DesktopWidgets-win-x64
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload screenshots
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: smoke/*.png
+          if-no-files-found: ignore
+          retention-days: 7

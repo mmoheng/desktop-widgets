@@ -1,0 +1,30 @@
+:root {
+  color-scheme: light dark;
+  --card: rgb(246 247 250 / 0.82);
+  --edge: rgb(255 255 255 / 0.55);
+  --text: #16181d;
+  --muted: #4c525e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --card: rgb(30 32 38 / 0.8);
+    --edge: rgb(255 255 255 / 0.14);
+    --text: #f5f6f8;
+    --muted: #b9bec9;
+  }
+}
+html, body { height: 100%; margin: 0; background: transparent; overflow: hidden; }
+body { font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif; cursor: default; user-select: none; }
+.card {
+  box-sizing: border-box;
+  height: 100%;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  background: var(--card);
+  border: 1px solid var(--edge);
+  border-radius: 24px;
+  color: var(--text);
+}
+#time { font-size: 56px; font-weight: 600; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+#date { margin-top: 8px; font-size: 16px; font-weight: 500; color: var(--muted); }
