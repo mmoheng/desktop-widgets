@@ -41,8 +41,12 @@ try {
     $clock = [Win]::FindWindow([NullString]::Value, "Desktop Widgets Clock")
   }
   Assert ($clock -ne [IntPtr]::Zero) "clock window opened"
-  Start-Sleep 3
+  $waited = [System.Diagnostics.Stopwatch]::StartNew()
+  while (-not [Win]::IsWindowVisible($clock) -and $waited.Elapsed.TotalSeconds -lt 60 -and -not $app.HasExited) { Start-Sleep -Milliseconds 200 }
+  Write-Host ("Waited {0:n1}s to show. App exited: {1}. Extended style: 0x{2:X}" -f $waited.Elapsed.TotalSeconds, $app.HasExited, [Win]::GetWindowLongPtr($clock, -20).ToInt64())
   Assert ([Win]::IsWindowVisible($clock)) "clock is visible"
+  Start-Sleep 3
+  Write-Host ("Extended style after settling: 0x{0:X}" -f [Win]::GetWindowLongPtr($clock, -20).ToInt64())
   Assert (([Win]::GetWindowLongPtr($clock, -20).ToInt64() -band 0x80) -ne 0) "clock is hidden from Alt+Tab"
   Save-Screen "1-desktop"
 
