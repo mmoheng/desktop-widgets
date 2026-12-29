@@ -32,6 +32,7 @@ function Save-Screen($name) {
   } catch { Write-Host "Screenshot '$name' unavailable: $_" }
 }
 
+$env:DESKTOP_WIDGETS_TRACE = Join-Path (Resolve-Path $OutDir) "trace.txt"
 $app = Start-Process $Exe -PassThru
 $note = $null
 try {
@@ -67,6 +68,7 @@ try {
   Assert ($stack.IndexOf($note.MainWindowHandle) -lt $stack.IndexOf($clock)) "Notepad is above the clock"
   Save-Screen "2-window-open"
 
+  Write-Host "style toggle at $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() % 1000000)"
   (New-Object -ComObject Shell.Application).ToggleDesktop()
   Start-Sleep 3
   Save-Screen "3-show-desktop"
@@ -77,6 +79,7 @@ try {
   Assert ($desktop -ge 0) "desktop found"
   Assert ($stack.IndexOf($clock) -ge 0 -and $stack.IndexOf($clock) -lt $desktop) "clock stays above the desktop after Show Desktop"
 } finally {
+  Get-Content $env:DESKTOP_WIDGETS_TRACE -ErrorAction SilentlyContinue | Write-Host
   if ($note) { Stop-Process -Id $note.Id -Force -ErrorAction SilentlyContinue }
   Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
 }

@@ -84,9 +84,11 @@ unsafe extern "system" fn on_recheck(_hwnd: HWND, _message: u32, id: usize, _tim
 fn update() {
     let widget = WIDGET.load(Ordering::Relaxed) as HWND;
     keep_off_alt_tab(widget);
-    if let Some(layer) = decide(foreground(widget), &stack(widget)) {
+    let decision = decide(foreground(widget), &stack(widget));
+    if let Some(layer) = decision {
         place(widget, layer);
     }
+    trace(widget, decision);
 }
 
 fn place(widget: HWND, layer: Layer) {
@@ -150,4 +152,23 @@ fn class_name(hwnd: HWND) -> String {
     let mut buffer = [0u16; 256];
     let length = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
     String::from_utf16_lossy(&buffer[..length.max(0) as usize])
+}
+
+fn trace(widget: HWND, decision: Option<Layer>) {
+    use std::io::Write;
+    let Ok(path) = std::env::var("DESKTOP_WIDGETS_TRACE") else { return };
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let mut names = Vec::new();
+    let mut hwnd = unsafe { GetTopWindow(null_mut()) };
+    while !hwnd.is_null() {
+        let name = if hwnd == widget { "CLOCK".into() } else { class_name(hwnd) };
+        let kind = classify(hwnd);
+        if hwnd == widget || kind != Kind::Ignored { names.push(format!("{name}:{kind:?}")); }
+        hwnd = unsafe { GetWindow(hwnd, GW_HWNDNEXT) };
+    }
+    let fg = unsafe { GetForegroundWindow() };
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1_000_000;
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "style {ms} fg={} -> {decision:?} | {}", class_name(fg), names.join(", "));
+    }
 }
