@@ -50,7 +50,7 @@
 
 **Consumes:** `layer::decide`. **Produces:** `desktop::attach(hwnd: isize)`
 
-- [ ] Tool-window and no-activate styles; WinEvent foreground hook, re-checked at 100 ms and 400 ms because the shell raises the desktop after the event
+- [ ] Tool-window and no-activate styles, applied after the window is shown because showing it resets them; WinEvent foreground hook, re-checked at 100 ms and 400 ms because the shell raises the desktop after the event
 - [ ] Window at the top right of the main monitor's work area; tray icon with Quit
 - [ ] Type-check, commit
 

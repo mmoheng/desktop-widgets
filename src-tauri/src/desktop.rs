@@ -9,8 +9,9 @@ use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW, GetTopWindow, GetWindow,
     GetWindowLongPtrW, GetWindowTextLengthW, IsIconic, IsWindowVisible, KillTimer, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GW_HWNDNEXT,
-    HWND_BOTTOM, HWND_NOTOPMOST, MSG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetWindowLongPtrW, SetWindowPos, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_SYSTEM_MINIMIZESTART, GWL_EXSTYLE, GW_HWNDNEXT,
+    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     WINEVENT_OUTOFCONTEXT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
@@ -21,12 +22,15 @@ static WIDGET: AtomicIsize = AtomicIsize::new(0);
 /// The shell can raise the desktop shortly after the focus event, so look again.
 const RECHECK_MS: [u32; 2] = [100, 400];
 
+/// Safety net for desktop changes that send no event. Only does work while the desktop has focus.
+const DESKTOP_CHECK_MS: u32 = 1000;
+
 pub fn attach(hwnd: isize) {
     WIDGET.store(hwnd, Ordering::Relaxed);
     let widget = hwnd as HWND;
     keep_off_alt_tab(widget);
     place(widget, Layer::Bottom);
-    std::thread::spawn(watch_foreground);
+    std::thread::spawn(watch_desktop);
 }
 
 /// The window library rewrites these styles whenever it shows or changes the window, so this
@@ -42,17 +46,16 @@ fn keep_off_alt_tab(widget: HWND) {
 }
 
 /// Focus events are delivered to the thread that asked for them, which must run a message loop.
-fn watch_foreground() {
+fn watch_desktop() {
     unsafe {
-        SetWinEventHook(
-            EVENT_SYSTEM_FOREGROUND,
-            EVENT_SYSTEM_FOREGROUND,
-            null_mut(),
-            Some(on_foreground),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT,
-        );
+        // Minimize events matter because Show Desktop does not move focus if the desktop already has it.
+        for (first, last) in [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
+        ] {
+            SetWinEventHook(first, last, null_mut(), Some(on_change), 0, 0, WINEVENT_OUTOFCONTEXT);
+        }
+        SetTimer(null_mut(), 0, DESKTOP_CHECK_MS, Some(on_desktop_check));
         update();
         let mut message: MSG = std::mem::zeroed();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
@@ -61,7 +64,7 @@ fn watch_foreground() {
     }
 }
 
-unsafe extern "system" fn on_foreground(
+unsafe extern "system" fn on_change(
     _hook: HWINEVENTHOOK,
     _event: u32,
     _hwnd: HWND,
@@ -81,23 +84,41 @@ unsafe extern "system" fn on_recheck(_hwnd: HWND, _message: u32, id: usize, _tim
     update();
 }
 
+unsafe extern "system" fn on_desktop_check(_hwnd: HWND, _message: u32, _id: usize, _time: u32) {
+    if foreground(WIDGET.load(Ordering::Relaxed) as HWND) == Foreground::Desktop {
+        update();
+    }
+}
+
 fn update() {
     let widget = WIDGET.load(Ordering::Relaxed) as HWND;
     keep_off_alt_tab(widget);
     if let Some(layer) = decide(foreground(widget), &stack(widget)) {
-        if layer == Layer::AboveDesktop { experiment(widget); } else { place(widget, layer); }
+        place(widget, layer);
     }
 }
 
 fn place(widget: HWND, layer: Layer) {
-    let after = match layer {
-        Layer::Bottom => HWND_BOTTOM,
-        // Windows ignores HWND_TOPMOST and HWND_TOP here while the desktop is raised. This one
-        // works, and never leaves the widget always-on-top.
-        Layer::AboveDesktop => HWND_NOTOPMOST,
-    };
-    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+    match layer {
+        Layer::Bottom => move_to(widget, HWND_BOTTOM),
+        Layer::AboveDesktop if is_above_desktop(widget) => {}
+        Layer::AboveDesktop => {
+            // While the desktop is raised, Windows ignores either request on its own. Together they
+            // work, and the widget does not stay always-on-top. Verified by scripts/smoke-test.ps1.
+            move_to(widget, HWND_TOPMOST);
+            move_to(widget, HWND_NOTOPMOST);
+        }
+    }
+}
+
+fn move_to(widget: HWND, after: HWND) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
     unsafe { SetWindowPos(widget, after, 0, 0, 0, 0, flags) };
+}
+
+fn is_above_desktop(widget: HWND) -> bool {
+    let first = windows().find(|hwnd| *hwnd == widget || classify(*hwnd) == Kind::Desktop);
+    first == Some(widget)
 }
 
 fn foreground(widget: HWND) -> Foreground {
@@ -114,15 +135,14 @@ fn foreground(widget: HWND) -> Foreground {
 }
 
 fn stack(widget: HWND) -> Vec<Kind> {
-    let mut kinds = Vec::new();
-    let mut hwnd = unsafe { GetTopWindow(null_mut()) };
-    while !hwnd.is_null() {
-        if hwnd != widget {
-            kinds.push(classify(hwnd));
-        }
-        hwnd = unsafe { GetWindow(hwnd, GW_HWNDNEXT) };
-    }
-    kinds
+    windows().filter(|hwnd| *hwnd != widget).map(classify).collect()
+}
+
+/// Every top-level window, topmost first.
+fn windows() -> impl Iterator<Item = HWND> {
+    let some = |hwnd: HWND| (!hwnd.is_null()).then_some(hwnd);
+    let top = unsafe { GetTopWindow(null_mut()) };
+    std::iter::successors(some(top), move |hwnd| some(unsafe { GetWindow(*hwnd, GW_HWNDNEXT) }))
 }
 
 fn classify(hwnd: HWND) -> Kind {
@@ -153,57 +173,3 @@ fn class_name(hwnd: HWND) -> String {
     let length = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
     String::from_utf16_lossy(&buffer[..length.max(0) as usize])
 }
-
-fn above(widget: HWND) -> bool {
-    let mut hwnd = unsafe { GetTopWindow(null_mut()) };
-    while !hwnd.is_null() {
-        if hwnd == widget { return true; }
-        if classify(hwnd) == Kind::Desktop { return false; }
-        hwnd = unsafe { GetWindow(hwnd, GW_HWNDNEXT) };
-    }
-    false
-}
-
-fn experiment(widget: HWND) {
-    use std::io::Write;
-    use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let Ok(path) = std::env::var("DESKTOP_WIDGETS_TRACE") else { return };
-    let n: u32 = std::fs::read_to_string(format!("{path}.n")).unwrap_or_default().trim().parse().unwrap_or(0);
-    let before = above(widget);
-    let sync = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-    let pos = |after: HWND, flags: u32| unsafe { SetWindowPos(widget, after, 0, 0, 0, 0, flags); };
-    let find = |wanted: &dyn Fn(HWND) -> bool| unsafe {
-        let mut h = GetTopWindow(null_mut());
-        while !h.is_null() && !wanted(h) { h = GetWindow(h, GW_HWNDNEXT); }
-        h
-    };
-    let is_top = |h: HWND| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 };
-    let desktop = find(&|h| classify(h) == Kind::Desktop);
-    if !before {
-        match n {
-            1 => pos(HWND_NOTOPMOST, sync),
-            2 => pos(HWND_TOPMOST, sync),
-            3 => { pos(HWND_TOPMOST, sync); pos(HWND_NOTOPMOST, sync); }
-            4 => pos(find(&|h| class_name(h) == "Shell_TrayWnd"), sync),
-            5 => { pos(find(&|h| class_name(h) == "Shell_TrayWnd"), sync); pos(HWND_NOTOPMOST, sync); }
-            6 => unsafe {
-                let mut h = GetWindow(desktop, GW_HWNDPREV);
-                while !h.is_null() && !is_top(h) { h = GetWindow(h, GW_HWNDPREV); }
-                pos(h, sync); pos(HWND_NOTOPMOST, sync);
-            },
-            7 => { pos(GetTopWindowSafe(), sync); pos(HWND_NOTOPMOST, sync); }
-            8 => unsafe { ShowWindow(widget, SW_HIDE); ShowWindow(widget, SW_SHOWNOACTIVATE); pos(HWND_TOPMOST, sync); },
-            9 => pos(HWND_TOPMOST, sync | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING),
-            10 => unsafe { SetWindowLongPtrW(widget, GWLP_HWNDPARENT, desktop as isize); pos(HWND_TOP, sync); },
-            _ => {}
-        }
-    }
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    let style = unsafe { GetWindowLongPtrW(widget, GWL_EXSTYLE) };
-    let owner = unsafe { GetWindow(widget, GW_OWNER) };
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(f, "style S{n}: before={before} after={} ex=0x{style:X} desktop_top={} owner={}", above(widget), is_top(desktop), class_name(owner));
-    }
-}
-#[allow(non_snake_case)]
-fn GetTopWindowSafe() -> HWND { unsafe { GetTopWindow(null_mut()) } }
