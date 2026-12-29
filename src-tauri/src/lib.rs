@@ -15,9 +15,9 @@ pub fn run() {
         .setup(|app| {
             add_tray(app)?;
             let clock = add_clock(app)?;
+            clock.show()?;
             #[cfg(windows)]
             desktop::attach(clock.hwnd()?.0 as isize);
-            clock.show()?;
             Ok(())
         })
         .run(tauri::generate_context!())

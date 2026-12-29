@@ -49,6 +49,15 @@ try {
   Write-Host ("Extended style after settling: 0x{0:X}" -f [Win]::GetWindowLongPtr($clock, -20).ToInt64())
   Assert (([Win]::GetWindowLongPtr($clock, -20).ToInt64() -band 0x80) -ne 0) "clock is hidden from Alt+Tab"
   Save-Screen "1-desktop"
+  $shot = Join-Path $OutDir "1-desktop.png"
+  if (Test-Path $shot) {
+    $image = [System.Drawing.Bitmap]::FromFile((Resolve-Path $shot))
+    $colors = @{}
+    for ($x = $image.Width - 230; $x -lt $image.Width - 40; $x += 2) { for ($y = 40; $y -lt 150; $y += 2) { $colors[$image.GetPixel($x, $y).ToArgb()] = 1 } }
+    $image.Dispose()
+    Write-Host "Clock pixels: $($colors.Count) distinct colours"
+    Assert ($colors.Count -gt 8) "clock text is drawn"
+  }
 
   $note = Start-Process notepad -PassThru
   Start-Sleep 4
@@ -63,6 +72,7 @@ try {
   Save-Screen "3-show-desktop"
   Write-Host "Focused window class: $([Win]::ClassOf([Win]::GetForegroundWindow()))"
   $stack = [Win]::Stack()
+  Write-Host "Top of stack: $(($stack | Select-Object -First 12 | ForEach-Object { if ($_ -eq $clock) { 'CLOCK' } else { [Win]::ClassOf($_) } }) -join ', ')"
   $desktop = $stack.FindIndex({ param($h) [Win]::ClassOf($h) -in "Progman", "WorkerW" })
   Assert ($desktop -ge 0) "desktop found"
   Assert ($stack.IndexOf($clock) -ge 0 -and $stack.IndexOf($clock) -lt $desktop) "clock stays above the desktop after Show Desktop"

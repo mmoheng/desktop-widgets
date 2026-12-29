@@ -24,13 +24,21 @@ const RECHECK_MS: [u32; 2] = [100, 400];
 pub fn attach(hwnd: isize) {
     WIDGET.store(hwnd, Ordering::Relaxed);
     let widget = hwnd as HWND;
-    unsafe {
-        let style = GetWindowLongPtrW(widget, GWL_EXSTYLE);
-        let style = (style | (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize) & !(WS_EX_APPWINDOW as isize);
-        SetWindowLongPtrW(widget, GWL_EXSTYLE, style);
-    }
+    keep_off_alt_tab(widget);
     place(widget, Layer::Bottom);
     std::thread::spawn(watch_foreground);
+}
+
+/// The window library rewrites these styles whenever it shows or changes the window, so this
+/// must run after the window is shown and is repeated on every update.
+fn keep_off_alt_tab(widget: HWND) {
+    unsafe {
+        let current = GetWindowLongPtrW(widget, GWL_EXSTYLE);
+        let wanted = (current | (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) as isize) & !(WS_EX_APPWINDOW as isize);
+        if wanted != current {
+            SetWindowLongPtrW(widget, GWL_EXSTYLE, wanted);
+        }
+    }
 }
 
 /// Focus events are delivered to the thread that asked for them, which must run a message loop.
@@ -75,6 +83,7 @@ unsafe extern "system" fn on_recheck(_hwnd: HWND, _message: u32, id: usize, _tim
 
 fn update() {
     let widget = WIDGET.load(Ordering::Relaxed) as HWND;
+    keep_off_alt_tab(widget);
     if let Some(layer) = decide(foreground(widget), &stack(widget)) {
         place(widget, layer);
     }
