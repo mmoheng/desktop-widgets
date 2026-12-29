@@ -10,7 +10,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetClassNameW, GetForegroundWindow, GetMessageW, GetTopWindow, GetWindow,
     GetWindowLongPtrW, GetWindowTextLengthW, IsIconic, IsWindowVisible, KillTimer, SetTimer,
     SetWindowLongPtrW, SetWindowPos, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, GW_HWNDNEXT,
-    HWND_BOTTOM, HWND_TOPMOST, MSG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    HWND_BOTTOM, HWND_NOTOPMOST, MSG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     WINEVENT_OUTOFCONTEXT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
@@ -84,19 +84,17 @@ unsafe extern "system" fn on_recheck(_hwnd: HWND, _message: u32, id: usize, _tim
 fn update() {
     let widget = WIDGET.load(Ordering::Relaxed) as HWND;
     keep_off_alt_tab(widget);
-    let decision = decide(foreground(widget), &stack(widget));
-    if decision == Some(Layer::AboveDesktop) {
-        experiment(widget);
-    } else if let Some(layer) = decision {
+    if let Some(layer) = decide(foreground(widget), &stack(widget)) {
         place(widget, layer);
     }
-    trace(widget, decision);
 }
 
 fn place(widget: HWND, layer: Layer) {
     let after = match layer {
         Layer::Bottom => HWND_BOTTOM,
-        Layer::AboveDesktop => HWND_TOPMOST,
+        // Windows ignores HWND_TOPMOST and HWND_TOP here while the desktop is raised. This one
+        // works, and never leaves the widget always-on-top.
+        Layer::AboveDesktop => HWND_NOTOPMOST,
     };
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
     unsafe { SetWindowPos(widget, after, 0, 0, 0, 0, flags) };
@@ -154,66 +152,4 @@ fn class_name(hwnd: HWND) -> String {
     let mut buffer = [0u16; 256];
     let length = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
     String::from_utf16_lossy(&buffer[..length.max(0) as usize])
-}
-
-fn trace(widget: HWND, decision: Option<Layer>) {
-    use std::io::Write;
-    let Ok(path) = std::env::var("DESKTOP_WIDGETS_TRACE") else { return };
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    let mut names = Vec::new();
-    let mut hwnd = unsafe { GetTopWindow(null_mut()) };
-    while !hwnd.is_null() {
-        let name = if hwnd == widget { "CLOCK".into() } else { class_name(hwnd) };
-        let kind = classify(hwnd);
-        if hwnd == widget || kind != Kind::Ignored { names.push(format!("{name}:{kind:?}")); }
-        hwnd = unsafe { GetWindow(hwnd, GW_HWNDNEXT) };
-    }
-    let fg = unsafe { GetForegroundWindow() };
-    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() % 1_000_000;
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "style {ms} fg={} -> {decision:?} | {}", class_name(fg), names.join(", "));
-    }
-}
-
-fn above(widget: HWND) -> bool {
-    let mut hwnd = unsafe { GetTopWindow(null_mut()) };
-    while !hwnd.is_null() {
-        if hwnd == widget { return true; }
-        if classify(hwnd) == Kind::Desktop { return false; }
-        hwnd = unsafe { GetWindow(hwnd, GW_HWNDNEXT) };
-    }
-    false
-}
-
-fn experiment(widget: HWND) {
-    use std::io::Write;
-    use windows_sys::Win32::Foundation::GetLastError;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GW_HWNDPREV, HWND_TOP, WS_EX_TOPMOST};
-    if above(widget) { return; }
-    let path = std::env::var("DESKTOP_WIDGETS_TRACE").unwrap_or("NUL".into());
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
-    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-    let mut attempt = |name: &str, after: HWND| unsafe {
-        let ok = SetWindowPos(widget, after, 0, 0, 0, 0, flags);
-        let error = GetLastError();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        let style = GetWindowLongPtrW(widget, GWL_EXSTYLE);
-        let _ = writeln!(file, "style try {name}: ok={ok} err={error} ex=0x{style:X} above={}", above(widget));
-        above(widget)
-    };
-    let mut desktop = unsafe { GetTopWindow(null_mut()) };
-    while !desktop.is_null() && classify(desktop) != Kind::Desktop { desktop = unsafe { GetWindow(desktop, GW_HWNDNEXT) }; }
-    unsafe {
-        let style = GetWindowLongPtrW(desktop, GWL_EXSTYLE);
-        let _ = attempt("topmost", HWND_TOPMOST) || attempt("top", HWND_TOP) || {
-            let mut hwnd = GetWindow(desktop, GW_HWNDPREV);
-            let mut done = false;
-            while !hwnd.is_null() && !done {
-                let topmost = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
-                done = attempt(&format!("after {} topmost={topmost} desktop_ex=0x{style:X}", class_name(hwnd)), hwnd);
-                hwnd = GetWindow(hwnd, GW_HWNDPREV);
-            }
-            done
-        } || attempt("notopmost then topmost", (-2isize) as HWND) || attempt("topmost again", HWND_TOPMOST);
-    }
 }

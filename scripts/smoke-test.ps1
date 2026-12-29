@@ -32,7 +32,6 @@ function Save-Screen($name) {
   } catch { Write-Host "Screenshot '$name' unavailable: $_" }
 }
 
-$env:DESKTOP_WIDGETS_TRACE = Join-Path (Resolve-Path $OutDir) "trace.txt"
 $app = Start-Process $Exe -PassThru
 $note = $null
 try {
@@ -68,18 +67,24 @@ try {
   Assert ($stack.IndexOf($note.MainWindowHandle) -lt $stack.IndexOf($clock)) "Notepad is above the clock"
   Save-Screen "2-window-open"
 
-  Write-Host "style toggle at $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() % 1000000)"
-  (New-Object -ComObject Shell.Application).ToggleDesktop()
-  Start-Sleep 3
-  Save-Screen "3-show-desktop"
-  Write-Host "Focused window class: $([Win]::ClassOf([Win]::GetForegroundWindow()))"
-  $stack = [Win]::Stack()
-  Write-Host "Top of stack: $(($stack | Select-Object -First 12 | ForEach-Object { if ($_ -eq $clock) { 'CLOCK' } else { [Win]::ClassOf($_) } }) -join ', ')"
-  $desktop = $stack.FindIndex({ param($h) [Win]::ClassOf($h) -in "Progman", "WorkerW" })
-  Assert ($desktop -ge 0) "desktop found"
-  Assert ($stack.IndexOf($clock) -ge 0 -and $stack.IndexOf($clock) -lt $desktop) "clock stays above the desktop after Show Desktop"
+  $shell = New-Object -ComObject Shell.Application
+  foreach ($round in 1..3) {
+    $shell.ToggleDesktop()
+    Start-Sleep 2
+    if ($round -eq 1) { Save-Screen "3-show-desktop" }
+    $stack = [Win]::Stack()
+    Write-Host "Top of stack: $(($stack | Select-Object -First 6 | ForEach-Object { if ($_ -eq $clock) { 'CLOCK' } else { [Win]::ClassOf($_) } }) -join ', ')"
+    $desktop = $stack.FindIndex({ param($h) [Win]::ClassOf($h) -in "Progman", "WorkerW" })
+    Assert ($desktop -ge 0) "round ${round}: desktop found"
+    Assert ($stack.IndexOf($clock) -ge 0 -and $stack.IndexOf($clock) -lt $desktop) "round ${round}: clock stays visible after Show Desktop"
+
+    $shell.ToggleDesktop()
+    Start-Sleep 2
+    $stack = [Win]::Stack()
+    Assert ($stack.IndexOf($note.MainWindowHandle) -lt $stack.IndexOf($clock)) "round ${round}: clock goes back behind Notepad"
+  }
+  Assert (([Win]::GetWindowLongPtr($clock, -20).ToInt64() -band 0x8) -eq 0) "clock is not always-on-top"
 } finally {
-  Get-Content $env:DESKTOP_WIDGETS_TRACE -ErrorAction SilentlyContinue | Write-Host
   if ($note) { Stop-Process -Id $note.Id -Force -ErrorAction SilentlyContinue }
   Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
 }
