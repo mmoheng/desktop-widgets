@@ -11,6 +11,11 @@ public static class Win {
   [DllImport("user32.dll")] public static extern IntPtr GetTopWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint c);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+  public static void WinD() { keybd_event(0x5B,0,0,UIntPtr.Zero); keybd_event(0x44,0,0,UIntPtr.Zero); keybd_event(0x44,0,2,UIntPtr.Zero); keybd_event(0x5B,0,2,UIntPtr.Zero); }
+  public static void Focus(IntPtr h) { keybd_event(0x87,0,0,UIntPtr.Zero); keybd_event(0x87,0,2,UIntPtr.Zero); SetForegroundWindow(h); }
   [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr h, int i);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   public static string ClassOf(IntPtr h) { var s = new StringBuilder(256); GetClassName(h, s, 256); return s.ToString(); }
@@ -67,23 +72,30 @@ try {
   Assert ($stack.IndexOf($note.MainWindowHandle) -lt $stack.IndexOf($clock)) "Notepad is above the clock"
   Save-Screen "2-window-open"
 
-  $shell = New-Object -ComObject Shell.Application
-  # Later rounds usually start with the desktop already focused, which is a separate case.
-  foreach ($round in 1..5) {
-    Write-Host "Focused before round ${round}: $([Win]::ClassOf([Win]::GetForegroundWindow()))"
-    $shell.ToggleDesktop()
+  $progman = [Win]::FindWindow("Progman", [NullString]::Value)
+  function Get-Place($hwnd) { [Win]::Stack().IndexOf($hwnd) }
+  function Test-DesktopRaised { (Get-Place $progman) -lt (Get-Place $note.MainWindowHandle) -or [Win]::IsIconic($note.MainWindowHandle) }
+
+  # Odd rounds start in Notepad. Even rounds start with the wallpaper already focused.
+  foreach ($round in 1..6) {
+    $start = if ($round % 2) { $note.MainWindowHandle } else { $progman }
+    [Win]::Focus($start)
+    Start-Sleep 2
+    $from = [Win]::ClassOf([Win]::GetForegroundWindow())
+    Assert ([Win]::GetForegroundWindow() -eq $start) "round ${round}: starts with $from focused"
+    Assert (-not (Test-DesktopRaised)) "round ${round}: Notepad is open"
+    Assert ((Get-Place $note.MainWindowHandle) -lt (Get-Place $clock)) "round ${round}: clock is behind Notepad"
+
+    [Win]::WinD()
     Start-Sleep 2
     if ($round -eq 1) { Save-Screen "3-show-desktop" }
-    $stack = [Win]::Stack()
-    Write-Host "Top of stack: $(($stack | Select-Object -First 6 | ForEach-Object { if ($_ -eq $clock) { 'CLOCK' } else { [Win]::ClassOf($_) } }) -join ', ')"
-    $desktop = $stack.FindIndex({ param($h) [Win]::ClassOf($h) -in "Progman", "WorkerW" })
-    Assert ($desktop -ge 0) "round ${round}: desktop found"
-    Assert ($stack.IndexOf($clock) -ge 0 -and $stack.IndexOf($clock) -lt $desktop) "round ${round}: clock stays visible after Show Desktop"
+    Assert (Test-DesktopRaised) "round ${round}: Win+D showed the desktop"
+    Assert ((Get-Place $clock) -ge 0 -and (Get-Place $clock) -lt (Get-Place $progman)) "round ${round}: clock stays visible after Win+D"
 
-    $shell.ToggleDesktop()
+    [Win]::WinD()
     Start-Sleep 2
-    $stack = [Win]::Stack()
-    Assert ($stack.IndexOf($note.MainWindowHandle) -lt $stack.IndexOf($clock)) "round ${round}: clock goes back behind Notepad"
+    Assert (-not (Test-DesktopRaised)) "round ${round}: Win+D brought Notepad back"
+    Assert ((Get-Place $note.MainWindowHandle) -lt (Get-Place $clock)) "round ${round}: clock goes back behind Notepad"
   }
   Assert (([Win]::GetWindowLongPtr($clock, -20).ToInt64() -band 0x8) -eq 0) "clock is not always-on-top"
 } finally {
