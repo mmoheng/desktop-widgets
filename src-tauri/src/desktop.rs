@@ -85,7 +85,7 @@ fn update() {
     let widget = WIDGET.load(Ordering::Relaxed) as HWND;
     keep_off_alt_tab(widget);
     if let Some(layer) = decide(foreground(widget), &stack(widget)) {
-        place(widget, layer);
+        if layer == Layer::AboveDesktop { experiment(widget); } else { place(widget, layer); }
     }
 }
 
@@ -153,3 +153,57 @@ fn class_name(hwnd: HWND) -> String {
     let length = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
     String::from_utf16_lossy(&buffer[..length.max(0) as usize])
 }
+
+fn above(widget: HWND) -> bool {
+    let mut hwnd = unsafe { GetTopWindow(null_mut()) };
+    while !hwnd.is_null() {
+        if hwnd == widget { return true; }
+        if classify(hwnd) == Kind::Desktop { return false; }
+        hwnd = unsafe { GetWindow(hwnd, GW_HWNDNEXT) };
+    }
+    false
+}
+
+fn experiment(widget: HWND) {
+    use std::io::Write;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    let Ok(path) = std::env::var("DESKTOP_WIDGETS_TRACE") else { return };
+    let n: u32 = std::fs::read_to_string(format!("{path}.n")).unwrap_or_default().trim().parse().unwrap_or(0);
+    let before = above(widget);
+    let sync = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    let pos = |after: HWND, flags: u32| unsafe { SetWindowPos(widget, after, 0, 0, 0, 0, flags); };
+    let find = |wanted: &dyn Fn(HWND) -> bool| unsafe {
+        let mut h = GetTopWindow(null_mut());
+        while !h.is_null() && !wanted(h) { h = GetWindow(h, GW_HWNDNEXT); }
+        h
+    };
+    let is_top = |h: HWND| unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 };
+    let desktop = find(&|h| classify(h) == Kind::Desktop);
+    if !before {
+        match n {
+            1 => pos(HWND_NOTOPMOST, sync),
+            2 => pos(HWND_TOPMOST, sync),
+            3 => { pos(HWND_TOPMOST, sync); pos(HWND_NOTOPMOST, sync); }
+            4 => pos(find(&|h| class_name(h) == "Shell_TrayWnd"), sync),
+            5 => { pos(find(&|h| class_name(h) == "Shell_TrayWnd"), sync); pos(HWND_NOTOPMOST, sync); }
+            6 => unsafe {
+                let mut h = GetWindow(desktop, GW_HWNDPREV);
+                while !h.is_null() && !is_top(h) { h = GetWindow(h, GW_HWNDPREV); }
+                pos(h, sync); pos(HWND_NOTOPMOST, sync);
+            },
+            7 => { pos(GetTopWindowSafe(), sync); pos(HWND_NOTOPMOST, sync); }
+            8 => unsafe { ShowWindow(widget, SW_HIDE); ShowWindow(widget, SW_SHOWNOACTIVATE); pos(HWND_TOPMOST, sync); },
+            9 => pos(HWND_TOPMOST, sync | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING),
+            10 => unsafe { SetWindowLongPtrW(widget, GWLP_HWNDPARENT, desktop as isize); pos(HWND_TOP, sync); },
+            _ => {}
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let style = unsafe { GetWindowLongPtrW(widget, GWL_EXSTYLE) };
+    let owner = unsafe { GetWindow(widget, GW_OWNER) };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "style S{n}: before={before} after={} ex=0x{style:X} desktop_top={} owner={}", above(widget), is_top(desktop), class_name(owner));
+    }
+}
+#[allow(non_snake_case)]
+fn GetTopWindowSafe() -> HWND { unsafe { GetTopWindow(null_mut()) } }
